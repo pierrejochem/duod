@@ -1,0 +1,44 @@
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /examples/duod-in-docker
+      - /demo/apps/demo-app
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directories:
+      - /examples/traefik
+      - /demo
+    schedule:
+      interval: weekly
+    groups:
+      compose-images:
+        patterns: ["*"]
+    ignore:
+      # the demo's registry stack is pinned: Portus is archived and its
+      # companions must stay compatible with it
+      - dependency-name: opensuse/portus
+      - dependency-name: mariadb
+      - dependency-name: registry
