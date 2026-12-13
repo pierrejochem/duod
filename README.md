@@ -108,7 +108,7 @@ commit that arrives while a rollout is paused replaces the preview.
 |---|---|
 | Running duod | Docker Engine with Compose v2, and `git` on the host (or in the duod container) |
 | Traffic switch | Traefik **v3.6 or newer** when the Docker Engine is 29 or newer. Older Traefik clients speak a Docker API version that Engine 29 rejects (minimum 1.40), so the Docker provider fails with a 400. |
-| Building from source | Go 1.24 (see `go.mod`) |
+| Building from source | Go 1.27 (see `go.mod`) |
 
 ## Setup with Traefik in Docker
 
