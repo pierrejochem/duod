@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/pierrejochem/duod/internal/atomicfile"
 )
 
 // Phase follows Argo Rollouts terminology.
@@ -85,9 +87,11 @@ type App struct {
 	FailedRevision string `json:"failedRevision,omitempty"`
 	FailureReason  string `json:"failureReason,omitempty"`
 
-	ActiveHealthy  bool      `json:"activeHealthy"`
-	LastSelfHeal   time.Time `json:"lastSelfHeal,omitempty"`
-	ActiveFailures int       `json:"-"`
+	ActiveHealthy bool      `json:"activeHealthy"`
+	LastSelfHeal  time.Time `json:"lastSelfHeal,omitempty"`
+	// SelfHealAttempts counts the attempts of the current outage.
+	SelfHealAttempts int `json:"selfHealAttempts,omitempty"`
+	ActiveFailures   int `json:"-"`
 
 	History []Event `json:"history"`
 }
@@ -132,16 +136,9 @@ func (s Store) Load(name string) (*App, error) {
 
 // Save writes atomically.
 func (s Store) Save(a *App) error {
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path(a.Name) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path(a.Name))
+	return atomicfile.Write(s.path(a.Name), raw, 0o644)
 }

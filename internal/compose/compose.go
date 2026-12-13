@@ -60,6 +60,12 @@ func (p *Project) Start(ctx context.Context) error {
 	return err
 }
 
+// Restart restarts the slot's containers, hung ones included.
+func (p *Project) Restart(ctx context.Context) error {
+	_, err := p.run(ctx, "restart")
+	return err
+}
+
 // Stop scales the slot down but keeps containers for a fast rollback.
 func (p *Project) Stop(ctx context.Context) error {
 	_, err := p.run(ctx, "stop")

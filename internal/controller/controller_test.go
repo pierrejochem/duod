@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type fakeDocker struct {
 	networkCalls []string
 	onDown       func(project string)
 	onUp         func(project string)
+	beforeUp     func(args []string) // may block: called without mu
 }
 
 func newFakeDocker() *fakeDocker {
@@ -50,6 +52,9 @@ func (f *fakeDocker) Run(ctx context.Context, c runner.Cmd) ([]byte, error) {
 	// like exec.CommandContext: nothing starts on a cancelled context
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if f.beforeUp != nil {
+		f.beforeUp(c.Args)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -104,6 +109,10 @@ func (f *fakeDocker) Run(ctx context.Context, c runner.Cmd) ([]byte, error) {
 		f.portProject[port] = project
 		switch verb {
 		case "up":
+			// like compose: --no-recreate leaves a running container alone
+			if f.running[project] && slices.Contains(c.Args, "--no-recreate") {
+				return nil, nil
+			}
 			raw, err := os.ReadFile(filepath.Join(c.Dir, file))
 			if err != nil {
 				return nil, fmt.Errorf("compose file missing: %w", err)
@@ -120,6 +129,9 @@ func (f *fakeDocker) Run(ctx context.Context, c runner.Cmd) ([]byte, error) {
 			if f.onUp != nil {
 				f.onUp(project)
 			}
+		case "restart":
+			f.running[project] = true
+			f.healthy[project] = true
 		case "stop", "down":
 			if verb == "down" && f.onDown != nil {
 				f.onDown(project)

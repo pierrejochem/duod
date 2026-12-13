@@ -44,7 +44,7 @@ Push a fix (a new commit) or run <code>duod retry &lt;app&gt;</code>. A new comm
 </ul>
 
 <h2>Self-heal and state</h2>
-<p>With <code>selfHeal</code> (on by default) duod restarts the active slot and reverts manual edits of the proxy config.
+<p>With <code>selfHeal</code> (on by default) duod brings up an unhealthy active slot, restarts its containers once if that does not help, and reverts manual edits of the proxy config.
 State is stored in <code>/var/lib/duod/state/&lt;app&gt;.json</code> and survives restarts.
 If duod dies in the middle of an analysis, the rollout is redone. A paused preview stays paused.</p>
 

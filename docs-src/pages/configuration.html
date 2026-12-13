@@ -1,6 +1,7 @@
 <h1>Configuration reference: duod.yaml</h1>
 <p class="lead">duod reads one YAML file, by default <code>/etc/duod/duod.yaml</code>. Run <code>duod validate -config &lt;file&gt;</code> to check it.
 Values like <code>${DUOD_TOKEN}</code> are replaced from the environment where noted.</p>
+<p>Unknown keys are an error. Top-level <code>x-*</code> keys are allowed for YAML anchors.</p>
 
 <h2>Minimal example</h2>
 <pre><code>apiToken: ${DUOD_TOKEN}
@@ -26,6 +27,7 @@ YAML anchors (<code>&amp;health</code>, <code>&lt;&lt;: *source</code>) keep rep
   <tr><td><code>stateDir</code></td><td><code>/var/lib/duod</code></td><td>Persisted rollout state and per-slot checkouts.</td></tr>
   <tr><td><code>apiToken</code></td><td>empty</td><td>Bearer token for status, <code>/metrics</code> and actions. Supports <code>${ENV}</code>. <code>duod run</code> refuses to start if it is set but expands to empty, or if it is missing and <code>listen</code> is not loopback.</td></tr>
   <tr><td><code>reconcileInterval</code></td><td><code>5s</code></td><td>How often each app's state machine is evaluated.</td></tr>
+  <tr><td><code>commandTimeout</code></td><td><code>10m</code></td><td>Limit for each git, Compose and Apache command, image pulls included.</td></tr>
   <tr><td><code>docker</code></td><td><code>["docker","compose"]</code></td><td>Command prefix used to call Docker Compose.</td></tr>
   <tr><td><code>maxConcurrentRollouts</code></td><td><code>0</code> (unlimited)</td><td>How many apps may deploy at once. Others are queued.</td></tr>
   <tr><td><code>webhookSecret</code></td><td>empty</td><td>Secret for the global webhook <code>/api/v1/webhook</code>. Supports <code>${ENV}</code>.</td></tr>
@@ -76,7 +78,7 @@ YAML anchors (<code>&amp;health</code>, <code>&lt;&lt;: *source</code>) keep rep
   <tr><td><code>autoPromotionEnabled</code></td><td><code>false</code></td><td><code>true</code>: promote as soon as the preview is healthy. <code>false</code>: pause for <code>duod promote</code>.</td></tr>
   <tr><td><code>autoPromotionSeconds</code></td><td><code>0</code></td><td>Promote automatically after this many seconds in <code>Paused</code>.</td></tr>
   <tr><td><code>scaleDownDelay</code></td><td><code>10m</code></td><td>How long the old slot keeps running after a promotion. It is then stopped, not removed.</td></tr>
-  <tr><td><code>selfHeal</code></td><td><code>true</code></td><td>Restart the active slot and revert manual edits of the proxy config.</td></tr>
+  <tr><td><code>selfHeal</code></td><td><code>true</code></td><td>Bring up the active slot when it is unhealthy, restart it once if that does not help, and revert manual edits of the proxy config.</td></tr>
   <tr><td><code>postPromotionAnalysis</code></td><td>off</td><td>Optional. See below.</td></tr>
 </table>
 

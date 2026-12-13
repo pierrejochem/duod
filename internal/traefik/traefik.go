@@ -30,6 +30,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/pierrejochem/duod/internal/atomicfile"
 	"github.com/pierrejochem/duod/internal/config"
 	"github.com/pierrejochem/duod/internal/health"
 	"github.com/pierrejochem/duod/internal/proxy"
@@ -233,12 +234,12 @@ func (b *Backend) Apply(ctx context.Context, d proxy.Data) error {
 		return err
 	}
 	old, readErr := os.ReadFile(b.File())
-	if err := writeAtomic(b.File(), want); err != nil {
+	if err := atomicfile.Write(b.File(), want, 0o644); err != nil {
 		return err
 	}
 	if err := b.confirm(ctx, gen, d); err != nil {
 		if readErr == nil {
-			_ = writeAtomic(b.File(), old)
+			_ = atomicfile.Write(b.File(), old, 0o644)
 		} else {
 			_ = os.Remove(b.File())
 		}
@@ -368,29 +369,4 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
-}
-
-// writeAtomic writes via a hidden temp file without a .yaml suffix, which
-// Traefik's file provider ignores, then renames it into place.
-func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".duod-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }

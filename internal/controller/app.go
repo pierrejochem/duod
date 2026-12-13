@@ -52,6 +52,9 @@ type App struct {
 
 	mu sync.Mutex // serializes the state machine and all actions
 	st *state.App
+	// guarded by mu:
+	busy        bool // a rollout or analysis is running outside the lock
+	reconciling bool // the control loop is inside reconcile
 
 	snapMu sync.RWMutex
 	snap   state.App
@@ -176,6 +179,25 @@ func (a *App) Refresh() {
 func (a *App) Run(ctx context.Context) {
 	t := time.NewTicker(a.global.ReconcileInterval.Duration)
 	defer t.Stop()
+	// The loop below blocks for as long as a rollout takes. monitor keeps the
+	// app looked after meanwhile.
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		m := time.NewTicker(a.global.ReconcileInterval.Duration)
+		defer m.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.C:
+				a.monitor(ctx)
+			}
+		}
+	}()
+
 	a.reconcile(ctx)
 	for {
 		select {
@@ -192,7 +214,42 @@ func (a *App) reconcile(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	defer a.publish()
+	a.reconciling = true
+	defer func() { a.reconciling = false }()
 
+	a.fetchIfDue(ctx)
+	a.scaleDown(ctx)
+	a.ensureActive(ctx)
+	a.drive(ctx)
+}
+
+// monitor fetches Git and checks the active slot while reconcile is busy with a
+// rollout. When the loop is idle, reconcile does both itself.
+func (a *App) monitor(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.reconciling {
+		return
+	}
+	a.fetchIfDue(ctx)
+	a.ensureActive(ctx)
+	a.publish()
+}
+
+// unlocked runs a slow step of a rollout without holding mu, so that health
+// checks, fetches and actions go on. fn must not touch a.st, and the step must
+// be cancellable through setCancel. Caller holds mu.
+func (a *App) unlocked(fn func() error) error {
+	a.busy = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.busy = false
+	}()
+	return fn()
+}
+
+func (a *App) fetchIfDue(ctx context.Context) {
 	force := false
 	select {
 	case <-a.forceFetch:
@@ -202,9 +259,6 @@ func (a *App) reconcile(ctx context.Context) {
 	if force || time.Since(a.st.LastFetch) >= a.cfg.Source.PollInterval.Duration {
 		a.fetch(ctx)
 	}
-	a.scaleDown(ctx)
-	a.ensureActive(ctx)
-	a.drive(ctx)
 }
 
 // ---- Git -------------------------------------------------------------------
@@ -239,7 +293,7 @@ func (a *App) drive(ctx context.Context) {
 	st := a.st
 	target := st.TargetRevision
 	defer a.updateStatus()
-	if target == "" {
+	if target == "" || a.busy { // busy: an action is running its analysis
 		return
 	}
 
@@ -348,10 +402,15 @@ func (a *App) rollout(ctx context.Context, rev string) {
 			st.Message = fmt.Sprintf("queued: waiting for a free rollout slot (maxConcurrentRollouts=%d)", cap(a.shared.sem))
 			st.Record("RolloutQueued", rev, preview, st.Message)
 			a.publish()
-			select {
-			case a.shared.sem <- struct{}{}:
-			case <-rctx.Done():
-				a.failRollout(ctx, rev, errors.New("cancelled while queued"))
+			if err := a.unlocked(func() error {
+				select {
+				case a.shared.sem <- struct{}{}:
+					return nil
+				case <-rctx.Done():
+					return errors.New("cancelled while queued")
+				}
+			}); err != nil {
+				a.failRollout(ctx, rev, err)
 				return
 			}
 		}
@@ -360,24 +419,23 @@ func (a *App) rollout(ctx context.Context, rev string) {
 	a.shared.inFlight.add(1)
 	defer a.shared.inFlight.add(-1)
 
-	// Remove whatever still runs in the idle slot (an old revision kept for
-	// rollback, or a superseded preview) so its port is free and a stale
-	// container can never pass the health check on behalf of the new one.
-	if _, err := os.Stat(a.composeDir(preview)); err == nil {
-		a.teardown(ctx, preview, "")
-	}
-
-	dir, err := a.repo.Materialize(rctx, rev, a.cfg.Source.Path, a.slotDir(preview))
+	err := a.unlocked(func() error {
+		// Remove whatever still runs in the idle slot (an old revision kept for
+		// rollback, or a superseded preview) so its port is free and a stale
+		// container can never pass the health check on behalf of the new one.
+		if _, err := os.Stat(a.composeDir(preview)); err == nil {
+			a.teardown(ctx, preview, "")
+		}
+		dir, err := a.repo.Materialize(rctx, rev, a.cfg.Source.Path, a.slotDir(preview))
+		if err != nil {
+			return fmt.Errorf("checkout: %w", err)
+		}
+		if err := a.project(preview, dir, rev).Up(rctx); err != nil {
+			return fmt.Errorf("compose up: %w", err)
+		}
+		return a.px.CheckSlot(rctx, a.pslot(preview, rev))
+	})
 	if err != nil {
-		a.failRollout(ctx, rev, fmt.Errorf("checkout: %w", err))
-		return
-	}
-	proj := a.project(preview, dir, rev)
-	if err := proj.Up(rctx); err != nil {
-		a.failRollout(ctx, rev, fmt.Errorf("compose up: %w", err))
-		return
-	}
-	if err := a.px.CheckSlot(rctx, a.pslot(preview, rev)); err != nil {
 		a.failRollout(ctx, rev, err)
 		return
 	}
@@ -387,7 +445,7 @@ func (a *App) rollout(ctx context.Context, rev string) {
 	targets := a.px.Targets(a.pslot(preview, rev))
 	st.Message = fmt.Sprintf("analysing %s on %s", short(rev), describe(targets))
 	a.publish()
-	if err := a.waitHealthy(rctx, targets, rev); err != nil {
+	if err := a.unlocked(func() error { return a.waitHealthy(rctx, targets, rev) }); err != nil {
 		a.failRollout(ctx, rev, fmt.Errorf("pre-promotion analysis: %w", err))
 		return
 	}
@@ -473,10 +531,21 @@ func (a *App) finishPromotion(ctx context.Context) error {
 		st.Phase = state.PhaseProgressing
 		st.Message = fmt.Sprintf("post-promotion analysis of %s for %s", p.URL, p.Duration.Duration)
 		a.publish()
-		if err := a.ppProbe.Watch(ctx, p.URL, p.Interval.Duration, p.Duration.Duration, p.FailureThreshold); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err() // shutting down, not a verdict: resumed on start
-			}
+		wctx, cancel := context.WithCancel(ctx)
+		a.setCancel(cancel)
+		err := a.unlocked(func() error {
+			return a.ppProbe.Watch(wctx, p.URL, p.Interval.Duration, p.Duration.Duration, p.FailureThreshold)
+		})
+		reason := a.takeAbortReason()
+		a.setCancel(nil)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err() // shutting down, not a verdict: resumed on start
+		}
+		if reason != "" {
+			err = errors.New(reason)
+		}
+		if err != nil {
 			return a.autoRollback(ctx, err)
 		}
 		st.Record("PostPromotionAnalysisPassed", toRev, toSlot, "")
@@ -554,7 +623,8 @@ func (a *App) scaleDown(ctx context.Context) {
 // it keeps failing.
 func (a *App) ensureActive(ctx context.Context) {
 	st := a.st
-	if st.ActiveSlot == "" || st.Phase == state.PhaseProgressing {
+	// not during the post-promotion analysis: it judges the active slot itself
+	if st.ActiveSlot == "" || (st.Phase == state.PhaseProgressing && st.PreviewSlot == "") {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, a.cfg.HealthCheck.Timeout.Duration+time.Second)
@@ -564,7 +634,7 @@ func (a *App) ensureActive(ctx context.Context) {
 		if !st.ActiveHealthy {
 			st.Record("ActiveHealthy", st.ActiveRevision, st.ActiveSlot, "active slot recovered")
 		}
-		st.ActiveHealthy, st.ActiveFailures = true, 0
+		st.ActiveHealthy, st.ActiveFailures, st.SelfHealAttempts = true, 0, 0
 		return
 	}
 	st.ActiveFailures++
@@ -587,11 +657,23 @@ func (a *App) ensureActive(ctx context.Context) {
 			return
 		}
 	}
-	if err := a.project(st.ActiveSlot, dir, st.ActiveRevision).Start(ctx); err != nil {
+	proj := a.project(st.ActiveSlot, dir, st.ActiveRevision)
+	if err := proj.Start(ctx); err != nil {
 		st.Record("SelfHealFailed", st.ActiveRevision, st.ActiveSlot, err.Error())
 		return
 	}
-	st.Record("SelfHeal", st.ActiveRevision, st.ActiveSlot, "compose up -d on active slot")
+	st.SelfHealAttempts++
+	// `up` leaves a hung container alone, so the second attempt restarts. Only
+	// once per outage: the fault may be elsewhere, e.g. in the proxy.
+	if st.SelfHealAttempts != 2 {
+		st.Record("SelfHeal", st.ActiveRevision, st.ActiveSlot, "compose up -d on active slot")
+		return
+	}
+	if err := proj.Restart(ctx); err != nil {
+		st.Record("SelfHealFailed", st.ActiveRevision, st.ActiveSlot, err.Error())
+		return
+	}
+	st.Record("SelfHealRestart", st.ActiveRevision, st.ActiveSlot, "active slot still unhealthy, containers restarted")
 }
 
 // ensureProxy corrects drift between the desired and the actual proxy config.
@@ -663,6 +745,10 @@ func (a *App) Rollback(ctx context.Context) error {
 	defer a.publish()
 	defer a.updateStatus()
 	st := a.st
+	// during the post-promotion analysis, rolling back is ending the analysis
+	if st.Phase == state.PhaseProgressing && st.PreviewSlot == "" && a.cancelRunning("rolled back by user") {
+		return nil
+	}
 	if st.PreviewSlot != "" {
 		return fmt.Errorf("%w: a preview occupies the other slot - abort it first", ErrConflict)
 	}
@@ -708,6 +794,9 @@ func (a *App) Retry() {
 func (a *App) setCancel(c context.CancelFunc) {
 	a.cancelMu.Lock()
 	a.cancelRollout = c
+	if c == nil {
+		a.abortReason = "" // it must not label a later failure
+	}
 	a.cancelMu.Unlock()
 }
 

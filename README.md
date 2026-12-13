@@ -85,7 +85,7 @@ with 0 failed requests on either host.
 | postPromotionAnalysis             | `postPromotionAnalysis` → automatic rollback             |
 | `scaleDownDelaySeconds`           | `scaleDownDelay` (old slot is then *stopped*, not removed) |
 | `kubectl argo rollouts promote/abort/undo` | `duod promote / abort / rollback`               |
-| self-heal                         | restart the active slot, revert manual edits of the proxy config |
+| self-heal                         | bring up, then restart, the active slot; revert manual proxy edits |
 
 ## Rollout lifecycle
 
@@ -184,6 +184,7 @@ duod history shop      # event log (RolloutQueued, RolloutStarted, PreviewHealth
 duod sync shop         # fetch Git now
 duod promote shop      # Paused -> switch traffic
 duod abort shop        # cancel the analysis or discard the paused preview
+                       # (after the switch: go back to the previous slot)
 duod rollback shop     # back to the previous slot, no Git change needed
 duod retry shop        # clear the failed-revision marker
 ```
@@ -239,6 +240,13 @@ internal/health      pre/post-promotion analysis
 internal/api         REST, webhooks, metrics
 internal/state       persisted state (/var/lib/duod/state/<app>.json)
 ```
+
+Health checks, self-heal and Git fetches go on while a rollout runs. Self-heal
+first runs `compose up -d` on an unhealthy active slot and, if that does not
+help, restarts its containers once per outage. Every `git`, Compose and Apache
+command is limited by `commandTimeout` (default `10m`, image pulls included).
+Unknown keys in `duod.yaml` are an error; top-level `x-*` keys are free for YAML
+anchors.
 
 State survives restarts. If duod dies in the middle of an analysis, the rollout
 is redone. A paused preview stays paused.

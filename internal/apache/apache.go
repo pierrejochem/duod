@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"text/template"
 
+	"github.com/pierrejochem/duod/internal/atomicfile"
 	"github.com/pierrejochem/duod/internal/proxy"
 	"github.com/pierrejochem/duod/internal/runner"
 )
@@ -120,12 +120,12 @@ func (s *Site) Apply(ctx context.Context, pd proxy.Data) error {
 	old, readErr := os.ReadFile(s.File)
 	hadOld := readErr == nil
 
-	if err := writeAtomic(s.File, want); err != nil {
+	if err := atomicfile.Write(s.File, want, 0o644); err != nil {
 		return err
 	}
 	if _, err := s.exec(ctx, s.ConfigTest); err != nil {
 		if hadOld {
-			_ = writeAtomic(s.File, old)
+			_ = atomicfile.Write(s.File, old, 0o644)
 		} else {
 			_ = os.Remove(s.File)
 		}
@@ -150,29 +150,6 @@ func (s *Site) CheckSlot(context.Context, proxy.Slot) error { return nil }
 
 func (s *Site) exec(ctx context.Context, argv []string) ([]byte, error) {
 	return s.Runner.Run(ctx, runner.Cmd{Name: argv[0], Args: argv[1:]})
-}
-
-func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".duod-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 func short(s string) string {

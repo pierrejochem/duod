@@ -8,6 +8,7 @@ listen: 127.0.0.1:9800
 stateDir: /var/lib/duod
 apiToken: ${DUOD_TOKEN}
 reconcileInterval: 5s
+commandTimeout: 10m             # limit per git/compose command, image pulls included
 docker: ["docker", "compose"]
 
 maxConcurrentRollouts: 3          # parallel deploys (image pulls); 0 = unlimited

@@ -41,6 +41,9 @@ type Config struct {
 	APIToken string `yaml:"apiToken"`
 	// ReconcileInterval is how often the state machine is evaluated.
 	ReconcileInterval Duration `yaml:"reconcileInterval"`
+	// CommandTimeout bounds every git, Compose and Apache command, image
+	// pulls included.
+	CommandTimeout Duration `yaml:"commandTimeout"`
 	// Docker is the command prefix used to call Docker Compose.
 	Docker []string `yaml:"docker"`
 	// Apache holds the commands used to validate and gracefully reload Apache.
@@ -255,6 +258,13 @@ func Parse(raw []byte) (*Config, error) {
 	if err := yaml.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
+	unknown, err := unknownKeys(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if len(unknown) > 0 {
+		return nil, errors.New("invalid config: unknown keys:\n  - " + strings.Join(unknown, "\n  - "))
+	}
 	c.applyDefaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -274,6 +284,9 @@ func (c *Config) applyDefaults() {
 	c.APIToken = c.expandSecret(c.APIToken)
 	if c.ReconcileInterval.Duration == 0 {
 		c.ReconcileInterval.Duration = 5 * time.Second
+	}
+	if c.CommandTimeout.Duration == 0 {
+		c.CommandTimeout.Duration = 10 * time.Minute
 	}
 	if len(c.Docker) == 0 {
 		c.Docker = []string{"docker", "compose"}

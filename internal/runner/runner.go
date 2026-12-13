@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Cmd describes one command invocation.
@@ -28,6 +30,20 @@ type Runner interface {
 	Run(ctx context.Context, c Cmd) ([]byte, error)
 }
 
+type timeoutRunner struct {
+	next Runner
+	d    time.Duration
+}
+
+// WithTimeout bounds every command of r to d.
+func WithTimeout(r Runner, d time.Duration) Runner { return timeoutRunner{r, d} }
+
+func (t timeoutRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.d)
+	defer cancel()
+	return t.next.Run(ctx, c)
+}
+
 // Exec is the real implementation backed by os/exec.
 type Exec struct{}
 
@@ -39,6 +55,11 @@ func (Exec) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// docker and git start helpers (the compose plugin, ssh): on cancel, kill
+	// the whole process group, and don't wait forever for its output pipes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 2000 {

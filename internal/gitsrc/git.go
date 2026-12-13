@@ -59,6 +59,10 @@ func (r *Repo) Fetch(ctx context.Context) error {
 		})
 		return err
 	}
+	// repoURL may have changed in the config since the mirror was cloned
+	if _, err := r.git(ctx, "remote", "set-url", "origin", r.URL); err != nil {
+		return err
+	}
 	_, err := r.git(ctx, "remote", "update", "--prune")
 	return err
 }

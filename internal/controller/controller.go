@@ -28,6 +28,7 @@ type Controller struct {
 
 // New builds reconcilers for all apps in cfg.
 func New(cfg *config.Config, r runner.Runner, log *slog.Logger) (*Controller, error) {
+	r = runner.WithTimeout(r, cfg.CommandTimeout.Duration)
 	sh := &shared{apacheLock: &sync.Mutex{}, inFlight: &atomicCounter{}}
 	if cfg.MaxConcurrentRollouts > 0 {
 		sh.sem = make(chan struct{}, cfg.MaxConcurrentRollouts)
