@@ -18,7 +18,8 @@ test: ## Run tests with race detector
 	go test -race ./...
 
 lint: ## Run gofmt and go vet
-	gofmt -l . && go vet ./...
+	@out=$$(gofmt -l .) || exit 1; [ -z "$$out" ] || { echo "gofmt needed:"; echo "$$out"; exit 1; }
+	go vet ./...
 
 install: build ## Install binary and systemd unit (needs root)
 	install -m 0755 bin/duod /usr/local/bin/duod
