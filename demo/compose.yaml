@@ -129,7 +129,7 @@ services:
     restart: unless-stopped
 
   dashboard:
-    image: nginx:1.27-alpine
+    image: nginx:1.31-alpine
     volumes:
       - ./dashboard:/usr/share/nginx/html:ro
       - ./.state/dashboard-config.js:/usr/share/nginx/html/config.js:ro
