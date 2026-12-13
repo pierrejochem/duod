@@ -250,6 +250,11 @@ func (a *App) drive(ctx context.Context) {
 			a.rollout(ctx, st.PreviewRevision)
 			return
 		}
+		// duod was stopped after the switch: finish the analysis.
+		if a.ensureProxy(ctx) == nil {
+			_ = a.finishPromotion(ctx)
+		}
+		return
 	case state.PhasePaused:
 		switch {
 		case target == st.ActiveRevision:
@@ -323,6 +328,12 @@ func (a *App) rollout(ctx context.Context, rev string) {
 	st.Record("RolloutStarted", rev, preview, st.Message)
 	a.log.Info("rollout started", "sha", short(rev), "slot", preview)
 	a.publish()
+
+	// A crash between the proxy switch and the state save leaves traffic on
+	// the idle slot. Route back to the active slot before removing anything.
+	if st.ActiveSlot != "" && a.ensureProxy(ctx) != nil {
+		return // retried on the next tick
+	}
 
 	rctx, cancel := context.WithCancel(ctx)
 	a.setCancel(cancel)
@@ -401,6 +412,11 @@ func (a *App) failRollout(ctx context.Context, rev string, err error) {
 	evt := "RolloutFailed"
 	if r := a.takeAbortReason(); r != "" {
 		reason, evt = r, "RolloutAborted"
+	} else if ctx.Err() != nil {
+		// Shutting down, not a verdict: the state stays Progressing and the
+		// rollout is redone on start.
+		a.log.Info("rollout interrupted by shutdown", "sha", short(rev))
+		return
 	}
 	a.log.Warn("rollout failed", "sha", short(rev), "err", reason)
 	if st.PreviewSlot != "" {
@@ -436,28 +452,37 @@ func (a *App) promote(ctx context.Context, reason string) error {
 	st.Record("Promoted", toRev, toSlot, reason)
 	a.log.Info("promoted", "sha", short(toRev), "slot", toSlot, "reason", reason)
 
+	// Recorded before the analysis, so that a restart can resume it. The
+	// previous slot is not scheduled for scale down until the analysis passed.
+	if fromSlot != "" {
+		st.PreviousSlot, st.PreviousRevision = fromSlot, fromRev
+		st.ScaleDownAt = time.Time{}
+	}
+	return a.finishPromotion(ctx)
+}
+
+// finishPromotion runs the post-promotion analysis of the active slot, then
+// either completes the promotion or switches back to the previous slot.
+// Caller holds mu.
+func (a *App) finishPromotion(ctx context.Context) error {
+	st := a.st
+	toSlot, toRev := st.ActiveSlot, st.ActiveRevision
+	fromSlot := st.PreviousSlot
+
 	if p := a.cfg.Strategy.PostPromotionAnalysis; p != nil && fromSlot != "" {
 		st.Phase = state.PhaseProgressing
 		st.Message = fmt.Sprintf("post-promotion analysis of %s for %s", p.URL, p.Duration.Duration)
 		a.publish()
 		if err := a.ppProbe.Watch(ctx, p.URL, p.Interval.Duration, p.Duration.Duration, p.FailureThreshold); err != nil {
-			a.log.Warn("post-promotion analysis failed, rolling back", "err", err)
-			back := proxy.Data{App: st.Name, Active: a.pslot(fromSlot, fromRev)}
-			if aerr := a.px.Apply(ctx, back); aerr != nil {
-				st.Record("AutoRollbackFailed", fromRev, fromSlot, aerr.Error())
+			if ctx.Err() != nil {
+				return ctx.Err() // shutting down, not a verdict: resumed on start
 			}
-			st.ActiveSlot, st.ActiveRevision = fromSlot, fromRev
-			a.teardown(ctx, toSlot, toRev)
-			st.FailedRevision, st.FailureReason = toRev, "post-promotion analysis: "+err.Error()
-			st.Phase = state.PhaseDegraded
-			st.Record("AutoRollback", fromRev, fromSlot, "post-promotion analysis failed: "+err.Error())
-			return err
+			return a.autoRollback(ctx, err)
 		}
 		st.Record("PostPromotionAnalysisPassed", toRev, toSlot, "")
 	}
 
 	if fromSlot != "" {
-		st.PreviousSlot, st.PreviousRevision = fromSlot, fromRev
 		st.ScaleDownAt = time.Now().Add(a.cfg.Strategy.ScaleDownDelay.Duration).UTC()
 	}
 	if st.FailedRevision == toRev {
@@ -465,6 +490,35 @@ func (a *App) promote(ctx context.Context, reason string) error {
 	}
 	st.Phase = state.PhaseHealthy
 	return nil
+}
+
+// autoRollback switches back to the previous slot after a failed analysis. The
+// new slot is only removed once the proxy has confirmed the switch: if the
+// switch fails it is still the one serving traffic. Caller holds mu.
+func (a *App) autoRollback(ctx context.Context, cause error) error {
+	st := a.st
+	badSlot, badRev := st.ActiveSlot, st.ActiveRevision
+	prevSlot, prevRev := st.PreviousSlot, st.PreviousRevision
+	a.log.Warn("post-promotion analysis failed, rolling back", "err", cause)
+	st.FailedRevision, st.FailureReason = badRev, "post-promotion analysis: "+cause.Error()
+	st.Phase = state.PhaseDegraded
+
+	// the previous slot may be down, e.g. after a host reboot
+	err := a.project(prevSlot, a.composeDir(prevSlot), prevRev).Start(ctx)
+	if err == nil {
+		err = a.px.Apply(ctx, proxy.Data{App: st.Name, Active: a.pslot(prevSlot, prevRev)})
+	}
+	if err != nil {
+		st.FailureReason += "; automatic rollback failed: " + err.Error()
+		st.Record("AutoRollbackFailed", prevRev, prevSlot, err.Error())
+		a.log.Error("automatic rollback failed, keeping the new slot", "slot", badSlot, "err", err)
+		return cause
+	}
+	st.ActiveSlot, st.ActiveRevision = prevSlot, prevRev
+	st.PreviousSlot, st.PreviousRevision = "", ""
+	a.teardown(ctx, badSlot, badRev)
+	st.Record("AutoRollback", prevRev, prevSlot, "post-promotion analysis failed: "+cause.Error())
+	return cause
 }
 
 func (a *App) discardPreview(ctx context.Context, reason string) {
@@ -541,27 +595,28 @@ func (a *App) ensureActive(ctx context.Context) {
 }
 
 // ensureProxy corrects drift between the desired and the actual proxy config.
-func (a *App) ensureProxy(ctx context.Context) {
+func (a *App) ensureProxy(ctx context.Context) error {
 	st := a.st
 	data := a.proxyData()
 	ok, err := a.px.InSync(data)
 	if err != nil {
 		a.log.Error("render proxy config", "err", err)
-		return
+		return err
 	}
 	if ok {
-		return
+		return nil
 	}
 	if err := a.px.Apply(ctx, data); err != nil {
 		st.Record("ProxyApplyFailed", st.ActiveRevision, st.ActiveSlot, err.Error())
 		a.log.Error("apply proxy config", "err", err)
-		return
+		return err
 	}
 	msg := "Apache config written and gracefully reloaded"
 	if a.px.Kind() == "traefik" {
 		msg = "Traefik dynamic config written and confirmed"
 	}
 	st.Record("ProxySynced", st.ActiveRevision, st.ActiveSlot, msg)
+	return nil
 }
 
 // ---- actions (API / CLI) --------------------------------------------------

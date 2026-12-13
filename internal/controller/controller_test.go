@@ -35,6 +35,8 @@ type fakeDocker struct {
 	portProject  map[int]string
 	noNet        map[string]bool
 	networkCalls []string
+	onDown       func(project string)
+	onUp         func(project string)
 }
 
 func newFakeDocker() *fakeDocker {
@@ -44,6 +46,10 @@ func newFakeDocker() *fakeDocker {
 func (f *fakeDocker) Run(ctx context.Context, c runner.Cmd) ([]byte, error) {
 	if c.Name == "git" {
 		return f.real.Run(ctx, c)
+	}
+	// like exec.CommandContext: nothing starts on a cancelled context
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -111,7 +117,13 @@ func (f *fakeDocker) Run(ctx context.Context, c runner.Cmd) ([]byte, error) {
 					f.rev[project] = v[:8]
 				}
 			}
+			if f.onUp != nil {
+				f.onUp(project)
+			}
 		case "stop", "down":
+			if verb == "down" && f.onDown != nil {
+				f.onDown(project)
+			}
 			f.running[project] = false
 		}
 		return nil, nil
@@ -205,6 +217,8 @@ type harness struct {
 	blue   int
 	green  int
 	apache string
+	// restart replaces app with a fresh one loaded from the persisted state.
+	restart func()
 }
 
 func newHarness(t *testing.T, mutate func(*config.App)) *harness {
@@ -261,7 +275,16 @@ apps:
 		t.Fatal(err)
 	}
 	a, _ := ctrl.App("shop")
-	return &harness{t: t, app: a, fake: fake, repo: repo, blue: blue, green: green, apache: apacheFile}
+	h := &harness{t: t, app: a, fake: fake, repo: repo, blue: blue, green: green, apache: apacheFile}
+	h.restart = func() {
+		t.Helper()
+		ctrl, err := New(cfg, fake, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.app, _ = ctrl.App("shop")
+	}
+	return h
 }
 
 func (h *harness) sync() state.App {
