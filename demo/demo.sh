@@ -176,11 +176,11 @@ cmd_up() {
   compose build duod
   duod_credentials
   compose up -d duod
-  wait_for "$DUOD_API/api/v1/apps" "duod" 60
+  wait_for "$DUOD_API/healthz" "duod" 60
   curl -fsS -m 3 -X POST -H "Authorization: Bearer $(envval DUOD_TOKEN)" "$DUOD_API/api/v1/webhook" >/dev/null || true
   say "waiting until all services are Healthy"
   local i=0
-  until [[ $(curl -fsS "$DUOD_API/api/v1/apps" | grep -o '"phase": "Healthy"' | wc -l | tr -d ' ') -eq ${#APPS[@]} ]]; do
+  until [[ $(curl -fsS -H "Authorization: Bearer $(envval DUOD_TOKEN)" "$DUOD_API/api/v1/apps" | grep -o '"phase": "Healthy"' | wc -l | tr -d ' ') -eq ${#APPS[@]} ]]; do
     i=$((i + 2)); [[ $i -gt 240 ]] && { duodctl list; die "services not healthy - ./demo.sh logs"; }
     sleep 2
   done

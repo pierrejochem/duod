@@ -40,15 +40,15 @@ shop  Healthy   Synced     blue    64dc3ce3  -        64dc3ce3  serving 64dc3ce3
 <table>
   <tr><th>Method</th><th>Path</th><th>Auth</th></tr>
   <tr><td>GET</td><td><code>/healthz</code></td><td>none</td></tr>
-  <tr><td>GET</td><td><code>/api/v1/apps</code>, <code>/api/v1/apps/{app}</code></td><td>none. Status as JSON.</td></tr>
+  <tr><td>GET</td><td><code>/api/v1/apps</code>, <code>/api/v1/apps/{app}</code></td><td>Bearer token. Status as JSON.</td></tr>
   <tr><td>POST</td><td><code>/api/v1/apps/{app}/{sync,promote,abort,rollback,retry}</code></td><td>Bearer token</td></tr>
   <tr><td>POST</td><td><code>/api/v1/apps/{app}/webhook</code></td><td>per-app HMAC or token</td></tr>
   <tr><td>POST</td><td><code>/api/v1/webhook</code></td><td>global HMAC or token</td></tr>
-  <tr><td>GET</td><td><code>/metrics</code></td><td>none. Prometheus format.</td></tr>
+  <tr><td>GET</td><td><code>/metrics</code></td><td>Bearer token. Prometheus format.</td></tr>
 </table>
 <pre><code>curl -s -X POST -H "Authorization: Bearer $DUOD_TOKEN" \
   http://127.0.0.1:9800/api/v1/apps/shop/promote</code></pre>
 
 <h2>Prometheus metrics</h2>
-<p>Scrape <code>/metrics</code>. Useful series include <code>duod_app_phase</code>, <code>duod_app_synced</code>,
+<p>Scrape <code>/metrics</code> with the API token (in Prometheus: <code>authorization: {credentials_file: ...}</code> in the scrape job). Useful series include <code>duod_app_phase</code>, <code>duod_app_synced</code>,
 <code>duod_app_active_healthy</code> and <code>duod_rollouts_in_flight</code>. Alert on <code>duod_app_active_healthy == 0</code> and on apps that stay out of sync.</p>

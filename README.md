@@ -142,9 +142,20 @@ Point one push webhook at `/api/v1/webhook` (all apps, verified with
 `webhookSecret`), or one per app at `/api/v1/apps/<app>/webhook` (verified with
 `source.webhookSecret`). duod verifies GitHub (`X-Hub-Signature-256`),
 Gitea/Forgejo (`X-Gitea-Signature`) and GitLab (`X-Gitlab-Token`). The webhook
-only triggers a fetch, so the payload is never trusted. You can expose the
-endpoint through Traefik, for example with a router for `PathPrefix(/duod-hook)`
-on your admin host pointing at `http://<host>:9800`.
+only triggers a fetch, so the payload is never trusted. You can expose it
+through Traefik with a router that matches only the webhook path, for example
+``Host(`admin.example.com`) && Path(`/api/v1/webhook`)``, pointing at
+`http://<host>:9800`. Don't publish a path prefix: that exposes the whole API.
+
+## Security
+
+- The API, status and `/metrics` need the Bearer token. Only `/healthz` is open.
+  `duod run` refuses to start without a token when `apiToken` is set but empty,
+  or when `listen` is not a loopback address.
+- duod removes its secrets from the environment of `git` and Compose. This
+  stops accidental `${DUOD_TOKEN}` interpolation, not a hostile compose file.
+- **Write access to the GitOps repo means root on the Docker host.** A compose
+  file can mount any host path. Protect the branch duod follows.
 
 ## Writing a service's compose file
 
@@ -187,11 +198,11 @@ The REST API underneath:
 
 | Method | Path | |
 |---|---|---|
-| GET  | `/api/v1/apps`, `/api/v1/apps/{app}` | status as JSON |
+| GET  | `/api/v1/apps`, `/api/v1/apps/{app}` | status as JSON, Bearer token |
 | POST | `/api/v1/apps/{app}/{sync,promote,abort,rollback,retry}` | Bearer token |
 | POST | `/api/v1/apps/{app}/webhook` | per-app HMAC or token |
 | POST | `/api/v1/webhook` | refresh all apps (global HMAC or token) |
-| GET  | `/metrics` | `duod_app_phase`, `duod_app_synced`, `duod_app_active_healthy`, `duod_rollouts_in_flight`, ... |
+| GET  | `/metrics` | Bearer token. `duod_app_phase`, `duod_app_synced`, `duod_app_active_healthy`, `duod_rollouts_in_flight`, ... |
 
 ## Apache instead of Traefik
 

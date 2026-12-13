@@ -4,6 +4,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -52,6 +54,11 @@ type Config struct {
 	// (image pulls, container starts). 0 = unlimited.
 	MaxConcurrentRollouts int   `yaml:"maxConcurrentRollouts"`
 	Apps                  []App `yaml:"apps"`
+
+	// secretEnv names the environment variables that hold secrets.
+	secretEnv []string
+	// tokenWanted is set when the file configures an apiToken at all.
+	tokenWanted bool
 }
 
 // TraefikConfig describes how duod talks to a Traefik running in Docker.
@@ -188,6 +195,51 @@ ProxyPassReverse / http://127.0.0.1:{{.ActivePort}}/
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 
+// CheckAuth refuses a setup that would serve the API without authentication
+// by accident. It is checked by `run` only: `validate` works without secrets.
+func (c *Config) CheckAuth() error {
+	if c.APIToken != "" {
+		return nil
+	}
+	if c.tokenWanted {
+		return errors.New("apiToken is configured but empty - set its environment variable (e.g. in /etc/duod/env)")
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %q: %w", c.Listen, err)
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("listen %q is not a loopback address - set apiToken", c.Listen)
+	}
+	return nil
+}
+
+// ScrubEnv removes duod's secrets from the process environment, so that git,
+// Compose and the slots' compose files cannot read them. Call it after Load.
+func (c *Config) ScrubEnv() {
+	for _, n := range c.secretEnv {
+		_ = os.Unsetenv(n)
+	}
+}
+
+// expandSecret is os.ExpandEnv that remembers which variables it read.
+func (c *Config) expandSecret(s string) string {
+	return os.Expand(s, func(name string) string {
+		c.secretEnv = append(c.secretEnv, name)
+		return os.Getenv(name)
+	})
+}
+
+// expandRepoURL expands a repository URL. Its variables are secrets when the
+// result is an HTTP URL with credentials, not when it is, say, a local path.
+func (c *Config) expandRepoURL(raw string) string {
+	s := os.ExpandEnv(raw)
+	if u, err := url.Parse(s); err == nil && u.User != nil && strings.HasPrefix(u.Scheme, "http") {
+		return c.expandSecret(raw)
+	}
+	return s
+}
+
 // Load reads, defaults and validates a config file.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -217,14 +269,16 @@ func (c *Config) applyDefaults() {
 	if c.StateDir == "" {
 		c.StateDir = "/var/lib/duod"
 	}
-	c.APIToken = os.ExpandEnv(c.APIToken)
+	c.secretEnv = []string{"DUOD_TOKEN", "DUOD_WEBHOOK_SECRET"}
+	c.tokenWanted = c.APIToken != ""
+	c.APIToken = c.expandSecret(c.APIToken)
 	if c.ReconcileInterval.Duration == 0 {
 		c.ReconcileInterval.Duration = 5 * time.Second
 	}
 	if len(c.Docker) == 0 {
 		c.Docker = []string{"docker", "compose"}
 	}
-	c.WebhookSecret = os.ExpandEnv(c.WebhookSecret)
+	c.WebhookSecret = c.expandSecret(c.WebhookSecret)
 	if c.Traefik.DynamicDir == "" {
 		c.Traefik.DynamicDir = "/etc/duod/traefik"
 	}
@@ -249,8 +303,8 @@ func (c *Config) applyDefaults() {
 	}
 	for i := range c.Apps {
 		a := &c.Apps[i]
-		a.Source.RepoURL = os.ExpandEnv(a.Source.RepoURL)
-		a.Source.WebhookSecret = os.ExpandEnv(a.Source.WebhookSecret)
+		a.Source.RepoURL = c.expandRepoURL(a.Source.RepoURL)
+		a.Source.WebhookSecret = c.expandSecret(a.Source.WebhookSecret)
 		if a.Source.Revision == "" {
 			a.Source.Revision = "main"
 		}

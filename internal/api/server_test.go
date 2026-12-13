@@ -83,13 +83,37 @@ func TestAuthAndWebhook(t *testing.T) {
 		t.Fatalf("unknown app = %d", c)
 	}
 
-	resp, err := http.Get(srv.URL + "/metrics")
+	_, b := get(t, srv.URL+"/metrics", "tok")
+	if !strings.Contains(b, `duod_app_phase{app="shop",phase="New"} 1`) {
+		t.Fatalf("metrics:\n%s", b)
+	}
+}
+
+func get(t *testing.T, url, token string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(b), `duod_app_phase{app="shop",phase="New"} 1`) {
-		t.Fatalf("metrics:\n%s", b)
+	return resp.StatusCode, string(b)
+}
+
+func TestReadEndpointsNeedToken(t *testing.T) {
+	srv := newServer(t)
+	for _, path := range []string{"/api/v1/apps", "/api/v1/apps/shop", "/metrics"} {
+		for token, want := range map[string]int{"": http.StatusUnauthorized, "wrong": http.StatusUnauthorized, "tok": http.StatusOK} {
+			if c, _ := get(t, srv.URL+path, token); c != want {
+				t.Errorf("GET %s with token %q = %d, want %d", path, token, c, want)
+			}
+		}
+	}
+	if c, _ := get(t, srv.URL+"/healthz", ""); c != http.StatusOK {
+		t.Errorf("healthz = %d, must stay open", c)
 	}
 }

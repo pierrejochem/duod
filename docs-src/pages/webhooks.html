@@ -22,16 +22,16 @@ The webhook only triggers a fetch, so duod never trusts the payload.</p>
 <h2>Set up a GitHub webhook</h2>
 <ol>
   <li>Open your GitOps repository, then <em>Settings</em>, <em>Webhooks</em>, <em>Add webhook</em>.</li>
-  <li>Payload URL: <code>https://admin.example.com/duod-hook/api/v1/webhook</code> (see below).</li>
+  <li>Payload URL: <code>https://admin.example.com/api/v1/webhook</code> (see below).</li>
   <li>Content type: <code>application/json</code>. Secret: the value of <code>DUOD_WEBHOOK_SECRET</code>.</li>
   <li>Event: <em>Just the push event</em>.</li>
 </ol>
 
 <h2>Expose the endpoint through Traefik</h2>
-<p>duod listens on loopback by default. Publish only the webhook path, for example with a router for <code>PathPrefix(`/duod-hook`)</code> on your admin host,
-a <code>stripPrefix</code> middleware, and a service pointing at <code>http://&lt;host&gt;:9800</code>.
-Set <code>listen</code> so that Traefik can reach it, and keep <code>apiToken</code> set.</p>
-<div class="warn"><p>Do not expose the whole API to the internet. Mutating calls need the Bearer token, but only the webhook path has to be public.</p></div>
+<p>duod listens on loopback by default. Publish only the webhook path, with a router on your admin host such as
+<code>Host(`admin.example.com`) &amp;&amp; Path(`/api/v1/webhook`)</code> and a service pointing at <code>http://&lt;host&gt;:9800</code>.
+Set <code>listen</code> so that Traefik can reach it. duod then requires <code>apiToken</code>.</p>
+<div class="warn"><p>Do not publish a path prefix. It exposes the whole API, and only the webhook path has to be public.</p></div>
 
 <h2>Monorepo behavior</h2>
 <p>An app's target revision is the newest commit that touched its own <code>source.path</code>. A commit to <code>apps/api</code> does not redeploy <code>apps/shop</code>,

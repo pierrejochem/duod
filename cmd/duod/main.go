@@ -99,6 +99,10 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.CheckAuth(); err != nil {
+		return err
+	}
+	cfg.ScrubEnv() // child processes inherit the environment
 	ctrl, err := controller.New(cfg, runner.Exec{}, log)
 	if err != nil {
 		return err

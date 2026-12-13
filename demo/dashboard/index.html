@@ -184,7 +184,7 @@ async function poll(app) {
 async function refresh() {
   const conn = document.getElementById("conn");
   try {
-    const r = await fetch("/duod/api/v1/apps", {cache: "no-store"});
+    const r = await fetch("/duod/api/v1/apps", {cache: "no-store", headers: {Authorization: "Bearer " + CFG.token}});
     const apps = await r.json();
     apps.forEach(render);
     conn.className = "conn"; conn.innerHTML = "duod API: <b>connected</b>";

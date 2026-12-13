@@ -1,9 +1,9 @@
 // Package api exposes status, actions, webhooks and Prometheus metrics.
 //
-//	GET  /healthz
-//	GET  /metrics
-//	GET  /api/v1/apps
-//	GET  /api/v1/apps/{name}
+//	GET  /healthz                        (open)
+//	GET  /metrics                        (Bearer token)
+//	GET  /api/v1/apps                    (Bearer token)
+//	GET  /api/v1/apps/{name}             (Bearer token)
 //	POST /api/v1/apps/{name}/{sync|promote|abort|rollback|retry}   (Bearer token)
 //	POST /api/v1/apps/{name}/webhook                               (HMAC or token)
 //	POST /api/v1/webhook                 refresh ALL apps, e.g. monorepo push
@@ -38,9 +38,10 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
-	mux.HandleFunc("GET /metrics", s.metrics)
-	mux.HandleFunc("GET /api/v1/apps", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.Ctrl.List()) })
-	mux.HandleFunc("GET /api/v1/apps/{name}", s.get)
+	// status carries error output of git and Compose, so reads need the token too
+	mux.HandleFunc("GET /metrics", s.auth(s.metrics))
+	mux.HandleFunc("GET /api/v1/apps", s.auth(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.Ctrl.List()) }))
+	mux.HandleFunc("GET /api/v1/apps/{name}", s.auth(s.get))
 	mux.HandleFunc("POST /api/v1/apps/{name}/webhook", s.webhook)
 	mux.HandleFunc("POST /api/v1/webhook", s.globalWebhook)
 	mux.HandleFunc("POST /api/v1/apps/{name}/{action}", s.auth(s.action))
