@@ -83,7 +83,7 @@ services:
 
   # ----------------------------------------------------------- traffic switch
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.8
     command:
       - --entrypoints.web.address=:80
       - --entrypoints.duod.address=:8099          # private: duod's probes only
